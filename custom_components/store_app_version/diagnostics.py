@@ -51,6 +51,7 @@ async def async_get_config_entry_diagnostics(
         "last_exception": (
             repr(coordinator.last_exception) if coordinator.last_exception else None
         ),
+        "last_ignored_version": coordinator.last_ignored_version,
         "data": coordinator.data,
     }
     return diagnostics

@@ -8,6 +8,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.storage import Store
 
 from .const import (
     CONF_APP_ID,
@@ -17,7 +18,7 @@ from .const import (
     DOMAIN,
     PLATFORM_LABELS,
 )
-from .coordinator import StoreAppVersionCoordinator
+from .coordinator import STORAGE_VERSION, StoreAppVersionCoordinator, storage_key
 
 PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.SENSOR]
 
@@ -37,6 +38,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry,
         update_interval=timedelta(minutes=scan_interval_minutes),
     )
+    await coordinator.async_load_accepted()
     await coordinator.async_config_entry_first_refresh()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
@@ -94,3 +96,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[DOMAIN].pop(entry.entry_id, None)
         ir.async_delete_issue(hass, DOMAIN, _issue_id(entry))
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Drop the persisted version history when the entry is deleted."""
+    await Store(hass, STORAGE_VERSION, storage_key(entry.entry_id)).async_remove()

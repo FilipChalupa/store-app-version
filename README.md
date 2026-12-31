@@ -14,6 +14,7 @@ Each sensor exposes the current store version as its state and rich metadata (re
 - Configurable country/region and update interval, default 60 minutes (5 min – 1 week)
 - App icon shown inline in Home Assistant UI (`entity_picture`)
 - Last known version restored across Home Assistant restarts
+- Stale store responses (an older version served by a lagging CDN) are ignored, so the version never jumps back and "new version" automations don't fire twice
 - "Refresh now" button (disabled by default) for ad-hoc / automation use
 - Last successful fetch timestamp (disabled by default) as a diagnostic sensor
 - Built-in diagnostics download + Repairs entries for persistent fetch failures
@@ -71,7 +72,7 @@ Disabled entities can be enabled per-device under *Settings → Devices & Servic
 
 ### Version sensor
 
-- **State**: current version string (e.g. `19.42.1`). Persists across Home Assistant restarts (last known value is restored before the first refresh completes).
+- **State**: current version string (e.g. `19.42.1`). Persists across Home Assistant restarts (last known value is restored before the first refresh completes). Never goes back to an older version unless the store keeps serving it for 24 hours (a genuine rollback); until then the older response is ignored and logged at `info` level.
 - **Entity picture**: the app icon, shown inline next to the sensor in the Home Assistant UI.
 - **Attributes**:
   - `app_id`, `platform`, `country`

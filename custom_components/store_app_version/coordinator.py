@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -26,10 +27,23 @@ from .const import (
     PLATFORM_PLAY_STORE,
 )
 from .play_store import PLAY_STORE_URL, parse_play_store_html
+from .version import RegressionGuard
 
 _LOGGER = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=30)
+
+STORAGE_VERSION = 1
+
+# How long an older version must keep coming back before it is accepted as
+# a genuine rollback instead of a stale (CDN-cached) store response.
+STALE_VERSION_GRACE = timedelta(hours=24)
+
+
+def storage_key(entry_id: str) -> str:
+    """Storage key holding the last accepted store data of a config entry."""
+    return f"{DOMAIN}.{entry_id}"
+
 
 COUNTRY_TO_LANG: dict[str, str] = {
     "us": "en",
@@ -184,6 +198,14 @@ class StoreAppVersionCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             or DEFAULT_COUNTRY
         ).lower()
         self.last_successful_fetch: datetime | None = None
+        # Last accepted metadata, persisted so a stale store response right
+        # after a restart cannot roll the version back either.
+        self._store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, storage_key(entry.entry_id)
+        )
+        self._stored_countries: dict[str, Any] = {}
+        self._accepted: dict[str, Any] | None = None
+        self._regression_guard = RegressionGuard(STALE_VERSION_GRACE)
         super().__init__(
             hass,
             _LOGGER,
@@ -210,6 +232,44 @@ class StoreAppVersionCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             entry_type=None,
         )
 
+    async def async_load_accepted(self) -> None:
+        """Load the last accepted metadata for the configured country."""
+        stored = await self._store.async_load()
+        if isinstance(stored, dict) and isinstance(stored.get("countries"), dict):
+            self._stored_countries = dict(stored["countries"])
+        accepted = self._stored_countries.get(self.country)
+        if isinstance(accepted, dict):
+            self._accepted = accepted
+
+    @property
+    def last_ignored_version(self) -> str | None:
+        """Older version currently being ignored as a stale store response."""
+        return self._regression_guard.stale_version
+
+    def _accept(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Return the data to publish, ignoring stale responses with an older version."""
+        accepted = self._accepted
+        version = data.get("version")
+        previously_ignored = self._regression_guard.stale_version
+        if accepted is not None and self._regression_guard.should_ignore(
+            version, accepted.get("version"), dt_util.utcnow()
+        ):
+            if previously_ignored != version:
+                _LOGGER.info(
+                    "Ignoring stale %s response for %s (%s): got version %s, already seen %s",
+                    PLATFORM_LABELS.get(self.platform, self.platform),
+                    self.app_id,
+                    self.country,
+                    version,
+                    accepted.get("version"),
+                )
+            return accepted
+        if data != accepted:
+            self._accepted = data
+            self._stored_countries[self.country] = data
+            self._store.async_delay_save(lambda: {"countries": self._stored_countries}, 10)
+        return data
+
     async def _async_update_data(self) -> dict[str, Any]:
         session = async_get_clientsession(self.hass)
         if self.platform == PLATFORM_APP_STORE:
@@ -219,4 +279,4 @@ class StoreAppVersionCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         else:
             raise UpdateFailed(f"Unknown platform: {self.platform}")
         self.last_successful_fetch = dt_util.utcnow()
-        return data
+        return self._accept(data)
